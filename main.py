@@ -14,6 +14,8 @@ from modules.services_audit import ServicesAuditor
 from modules.user_audit import UserAuditor
 from reporting.reporter import ComplianceReporter
 from remediation.fixer import RemediationEngine
+from remediation.runbook_generator import generate_bash_runbook
+from core.drift import save_baseline, detect_drift
 
 if sys.platform == "win32":
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
@@ -53,21 +55,43 @@ def main():
     parser.add_argument("--audit", action="store_true", help="Execute complete CIS benchmark security audit")
     parser.add_argument("--mock", action="store_true", help="Run in simulation mode with mock unhardened server state")
     parser.add_argument("--report", action="store_true", help="Generate standalone HTML/JSON compliance audit report")
+    parser.add_argument("--runbook", action="store_true", help="Generate idempotent Bash remediation runbook (remediate_cis.sh)")
+    parser.add_argument("--save-baseline", action="store_true", help="Save current audit state as baseline (cis_baseline.json)")
+    parser.add_argument("--drift", action="store_true", help="Detect configuration drift against baseline")
     parser.add_argument("--fix", action="store_true", help="Apply safe automated remediation patches to failed rules")
     parser.add_argument("--dry-run", action="store_true", help="Simulate remediation without modifying system files")
     
     args = parser.parse_args()
 
     # Default to audit if no flags passed
-    if not any([args.audit, args.report, args.fix, args.mock]):
+    if not any([args.audit, args.report, args.runbook, args.save_baseline, args.drift, args.fix, args.mock]):
         args.audit = True
 
     rules = run_audit(mock_mode=args.mock or (sys.platform == "win32"))
     reporter = ComplianceReporter(rules)
     reporter.print_terminal_summary()
+    metrics = reporter.calculate_score()
 
     if args.report:
         reporter.generate_html_report("cis_compliance_report.html")
+
+    if args.runbook:
+        generate_bash_runbook(rules, "remediate_cis.sh")
+
+    if args.save_baseline:
+        path = save_baseline(rules, metrics["score_percentage"], "cis_baseline.json")
+        print(f"[+] Compliance baseline saved to: {path}")
+
+    if args.drift:
+        drift = detect_drift(rules, metrics["score_percentage"], "cis_baseline.json")
+        print("\n" + "=" * 80)
+        print(f"🔎 CONFIGURATION DRIFT ANALYSIS (Baseline: {drift['baseline_source']})")
+        print("=" * 80)
+        print(f"Baseline Score: {drift['baseline_score']}% | Current Score: {drift['current_score']}% | Delta: {drift['score_delta']:+.1f}%")
+        print(f"Regressions Detected: {drift['drifted_count']}")
+        for item in drift["drifted_items"]:
+            print(f"  [DRIFT] {item['rule_id']} ({item['nist_control']}): {item['title']} | Baseline={item['baseline_value']} -> Current={item['current_value']}")
+        print("=" * 80 + "\n")
 
     if args.fix:
         print("\n" + "=" * 80)
